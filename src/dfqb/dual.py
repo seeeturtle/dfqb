@@ -104,6 +104,69 @@ class DualObjective(nn.Module):
             device=device,
         )
 
+    @classmethod
+    def from_candidates(
+        cls,
+        partitions: UnsafePartition,
+        states: StateBatch,
+        parent_idx: Tensor,
+        quantized_dx: Tensor,
+        quantized_dy: Tensor,
+        pos_quantum: float,
+        parent_batch_size: int,
+        num_candidates: int,
+        depth: int,
+        dtype: torch.dtype = torch.float32,
+        device: torch.device | str | None = None,
+    ) -> "DualObjective":
+        """Build DualObjective for K candidate (dx, dy) cells at step depth + 1
+        without concatenating StateBatch. Computes cumulative_matrices on the B parents only.
+        """
+        p_idx = parent_idx.long()
+        part_idx = states.unsafe_partition[p_idx].long()
+        x0 = partitions.x0[part_idx]
+        eps = partitions.eps[part_idx]
+        A0 = partitions.A0[part_idx]
+        b0 = partitions.b0[part_idx]
+
+        # Compute cumulative matrices once for B parents, then gather for K candidates
+        M_parent = cumulative_matrices(
+            states.advisory_seq[:, : depth + 1],
+            batch_size=parent_batch_size,
+            length=depth + 1,
+            dt=-1.0,
+            dtype=dtype,
+            device=device,
+        )
+        P = M_parent[p_idx, :, :2, :]  # (K, depth + 1, 2, 5)
+
+        new_l = torch.stack([quantized_dx, quantized_dy], dim=-1).to(dtype) * pos_quantum
+        new_u = new_l + pos_quantum
+
+        if depth > 0:
+            parent_qbox = states.quantized_box[p_idx].to(dtype)
+            prev_l = torch.stack([parent_qbox[..., 0], parent_qbox[..., 2]], dim=-1) * pos_quantum
+            prev_u = torch.stack([parent_qbox[..., 1], parent_qbox[..., 3]], dim=-1) * pos_quantum
+            l = torch.cat([prev_l, new_l.unsqueeze(1)], dim=1)
+            u = torch.cat([prev_u, new_u.unsqueeze(1)], dim=1)
+        else:
+            l = new_l.unsqueeze(1)
+            u = new_u.unsqueeze(1)
+
+        return cls(
+            batch_size=num_candidates,
+            depth=depth + 1,
+            x0=x0,
+            eps=eps,
+            A0=A0,
+            b0=b0,
+            P=P,
+            l=l,
+            u=u,
+            dtype=dtype,
+            device=device,
+        )
+
     @torch.no_grad()
     def clamp_betas_(self) -> None:
         """Project dual variables onto the non-negative orthant (beta >= 0)."""
