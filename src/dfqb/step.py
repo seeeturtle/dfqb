@@ -141,13 +141,20 @@ def backreach_step(
 
     cell_boxes = torch.stack([surv_dx, surv_dx + 1, surv_dy, surv_dy + 1], dim=-1)
     rho_min = quantized_box_rho_min(cell_boxes, pos_quantum=pos_quantum, dtype=dtype)
-    is_initial = rho_min > ACASXU_MAX_RHO
+    out_of_range = rho_min > ACASXU_MAX_RHO
+    is_initial = out_of_range & (surv_adv == 0)
+
+    # Drop non-COC states outside operating range (cannot be valid initial states)
+    keep = (~out_of_range) | is_initial
+    keep_idx = keep.nonzero(as_tuple=True)[0]
+    if keep_idx.shape[0] == 0:
+        return _empty_step_result(device)
 
     return StepResult(
-        parent_idx=surv_parent,
-        next_advisory=surv_adv,
-        quantized_dx=surv_dx,
-        quantized_dy=surv_dy,
-        is_initial=is_initial,
-        batch_size=[surv_parent.shape[0]],
+        parent_idx=surv_parent[keep_idx],
+        next_advisory=surv_adv[keep_idx],
+        quantized_dx=surv_dx[keep_idx],
+        quantized_dy=surv_dy[keep_idx],
+        is_initial=is_initial[keep_idx],
+        batch_size=[keep_idx.shape[0]],
     )
