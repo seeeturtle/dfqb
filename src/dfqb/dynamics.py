@@ -8,6 +8,8 @@ from dfqb.states import StateBatch
 
 # Advisory turn rates (deg/s): COC, WL, WR, SL, SR
 ADVISORY_TURN_RATES_DEG = (0.0, 1.5, -1.5, 3.0, -3.0)
+# Turn rate in units of 1.5 deg/s for [COC, WL, WR, SL, SR]
+ADVISORY_TURN_UNITS = (0, 1, -1, 2, -2)
 
 
 def step_matrices(
@@ -69,66 +71,56 @@ def cumulative_matrices(
     return torch.stack(M_list, dim=1)
 
 
-def cmd_theta_quanta(
-    q_theta_deg: float,
-    device: torch.device | str | None = None,
-) -> Tensor:
-    """Return heading quantum shift per forward step for each advisory [COC, WL, WR, SL, SR]."""
-    tol = 1e-6
-    assert q_theta_deg > 0 and abs(1.5 / q_theta_deg - round(1.5 / q_theta_deg)) < tol
-    shifts = [round(rate / q_theta_deg) for rate in ADVISORY_TURN_RATES_DEG]
-    return torch.tensor(shifts, dtype=torch.int32, device=device)
-
-
-def backstep_qbox(
+def backstep_quantized_box(
     partitions: UnsafePartition,
     states: StateBatch,
-    q_pos: float,
-    q_vel: float,
-    q_theta_deg: float,
+    pos_quantum: float,
+    vel_quantum: float,
+    theta_quantum_deg: float,
     depth: int,
     dtype: torch.dtype = torch.float32,
     device: torch.device | str | None = None,
 ) -> Tensor:
-    """Compute sound quantized bounding box (qdx_lo, qdx_hi, qdy_lo, qdy_hi) -> (B, 4)
+    """Compute sound quantized bounding box (dx_lo, dx_hi, dy_lo, dy_hi) -> (B, 4)
     after one backstep along states.advisory_seq[:, -1] using zonotope interval hull.
 
     At current depth T:
-      - (dx, dy) box comes from states.qbox[:, -1] (or partitions if depth == 0)
-      - (vx_own, vy_own) box comes from rotated heading quantum q_theta_T and q_vown
+      - (dx, dy) box comes from states.quantized_box[:, -1] (or partitions if depth == 0)
+      - (vx_own, vy_own) box comes from rotated quantized_theta and quantized_v_own
       - vx_int box comes from partitions (constant across all steps)
     """
     idx = states.unsafe_partition.long()
-    n_theta = round(360.0 / q_theta_deg)
-    q_theta_rad = 2.0 * math.pi / n_theta
+    n_theta = round(360.0 / theta_quantum_deg)
+    theta_quantum_rad = 2.0 * math.pi / n_theta
 
-    # 1. Current (dx, dy) box and heading quantum at depth T
+    # 1. Current (dx, dy) box and quantized heading at depth T
     if depth == 0:
         c_pos = partitions.x0[idx, 0:2]
         r_pos = partitions.eps[idx, 0:2]
-        q_theta_t = partitions.q_theta[idx]
+        quantized_theta_t = partitions.quantized_theta[idx]
     else:
-        qbox_last = states.qbox[:, -1].to(dtype)
-        l_pos = torch.stack([qbox_last[:, 0], qbox_last[:, 2]], dim=-1) * q_pos
-        u_pos = torch.stack([qbox_last[:, 1], qbox_last[:, 3]], dim=-1) * q_pos
+        last_box = states.quantized_box[:, -1].to(dtype)
+        l_pos = torch.stack([last_box[:, 0], last_box[:, 2]], dim=-1) * pos_quantum
+        u_pos = torch.stack([last_box[:, 1], last_box[:, 3]], dim=-1) * pos_quantum
         c_pos = 0.5 * (l_pos + u_pos)
         r_pos = 0.5 * (u_pos - l_pos)
 
-        cmd_q = cmd_theta_quanta(q_theta_deg, device=device)
-        delta_q = cmd_q[states.advisory_seq[:, :depth].long()].sum(dim=1)
-        q_theta_t = (partitions.q_theta[idx] - delta_q) % n_theta
+        turn_units = torch.tensor(ADVISORY_TURN_UNITS, dtype=torch.int32, device=device)
+        quanta_per_unit = round(1.5 / theta_quantum_deg)
+        delta_quantized_theta = turn_units[states.advisory_seq[:, :depth].long()].sum(dim=1) * quanta_per_unit
+        quantized_theta_t = (partitions.quantized_theta[idx] - delta_quantized_theta) % n_theta
 
-    # 2. Current (vx_own, vy_own) box from (q_theta_t, q_vown)
-    q_vown = partitions.q_vown[idx].to(dtype)
-    if q_vel > 0:
-        v_own_lb = q_vown * q_vel
-        v_own_ub = v_own_lb + q_vel
+    # 2. Current (vx_own, vy_own) box from (quantized_theta_t, quantized_v_own)
+    quantized_v_own = partitions.quantized_v_own[idx].to(dtype)
+    if vel_quantum > 0:
+        v_own_lb = quantized_v_own * vel_quantum
+        v_own_ub = v_own_lb + vel_quantum
     else:
-        v_own_lb = q_vown
-        v_own_ub = q_vown
+        v_own_lb = quantized_v_own
+        v_own_ub = quantized_v_own
 
-    th0 = q_theta_t.to(dtype) * q_theta_rad
-    th1 = th0 + q_theta_rad
+    th0 = quantized_theta_t.to(dtype) * theta_quantum_rad
+    th1 = th0 + theta_quantum_rad
     c0, s0, c1, s1 = torch.cos(th0), torch.sin(th0), torch.cos(th1), torch.sin(th1)
 
     vx_c = torch.stack([v_own_lb * c0, v_own_lb * c1, v_own_ub * c0, v_own_ub * c1], dim=-1)
@@ -152,9 +144,11 @@ def backstep_qbox(
     lb = c_next - r_next
     ub = c_next + r_next
 
-    qdx_lo = torch.floor(lb[:, 0] / q_pos).to(torch.int32)
-    qdx_hi = torch.ceil(ub[:, 0] / q_pos).to(torch.int32)
-    qdy_lo = torch.floor(lb[:, 1] / q_pos).to(torch.int32)
-    qdy_hi = torch.ceil(ub[:, 1] / q_pos).to(torch.int32)
+    quantized_dx_lo = torch.floor(lb[:, 0] / pos_quantum).to(torch.int32)
+    quantized_dx_hi = torch.ceil(ub[:, 0] / pos_quantum).to(torch.int32)
+    quantized_dy_lo = torch.floor(lb[:, 1] / pos_quantum).to(torch.int32)
+    quantized_dy_hi = torch.ceil(ub[:, 1] / pos_quantum).to(torch.int32)
 
-    return torch.stack([qdx_lo, qdx_hi, qdy_lo, qdy_hi], dim=-1)
+    return torch.stack(
+        [quantized_dx_lo, quantized_dx_hi, quantized_dy_lo, quantized_dy_hi], dim=-1
+    )

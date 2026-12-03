@@ -64,7 +64,7 @@ class DualObjective(nn.Module):
         cls,
         partitions: UnsafePartition,
         states: StateBatch,
-        q_pos: float,
+        pos_quantum: float,
         batch_size: int,
         depth: int,
         dtype: torch.dtype = torch.float32,
@@ -86,9 +86,9 @@ class DualObjective(nn.Module):
         )
         P = M_all[:, :, :2, :]
 
-        qbox = states.qbox.to(dtype)
-        l = torch.stack([qbox[..., 0], qbox[..., 2]], dim=-1) * q_pos
-        u = torch.stack([qbox[..., 1], qbox[..., 3]], dim=-1) * q_pos
+        quantized_box = states.quantized_box.to(dtype)
+        l = torch.stack([quantized_box[..., 0], quantized_box[..., 2]], dim=-1) * pos_quantum
+        u = torch.stack([quantized_box[..., 1], quantized_box[..., 3]], dim=-1) * pos_quantum
 
         return cls(
             batch_size=batch_size,

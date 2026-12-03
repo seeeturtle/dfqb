@@ -10,16 +10,16 @@ class UnsafePartition(TensorClass):
     eps: Tensor
     A0: Tensor
     b0: Tensor
-    q_theta: Tensor
-    q_vown: Tensor
-    q_vint: Tensor
+    quantized_theta: Tensor
+    quantized_v_own: Tensor
+    quantized_v_int: Tensor
 
     @classmethod
     def from_quanta(
         cls,
-        q_pos: float,
-        q_vel: float,
-        q_theta_deg: float,
+        pos_quantum: float,
+        vel_quantum: float,
+        theta_quantum_deg: float,
         v_own_range: tuple[float, float] = (100.0, 1200.0),
         v_int_range: tuple[float, float] = (0.0, 1200.0),
         collision_radius: float = 500.0,
@@ -27,63 +27,65 @@ class UnsafePartition(TensorClass):
         device: torch.device | str | None = None,
     ) -> "UnsafePartition":
         tol = 1e-6
-        assert q_pos > 0 and abs(collision_radius / q_pos - round(collision_radius / q_pos)) < tol
-        assert q_theta_deg > 0 and abs(90.0 / q_theta_deg - round(90.0 / q_theta_deg)) < tol
+        assert pos_quantum > 0 and abs(collision_radius / pos_quantum - round(collision_radius / pos_quantum)) < tol
+        assert theta_quantum_deg > 0 and abs(90.0 / theta_quantum_deg - round(90.0 / theta_quantum_deg)) < tol
 
         # 1. Position cells (dx, dy) intersecting the collision circle
-        n_pos = round(collision_radius / q_pos)
+        n_pos = round(collision_radius / pos_quantum)
         pos_1d = torch.arange(-n_pos, n_pos, dtype=torch.int64, device=device)
         gdx, gdy = torch.meshgrid(pos_1d, pos_1d, indexing="ij")
         cand_dx, cand_dy = gdx.reshape(-1), gdy.reshape(-1)
 
-        x0_c, x1_c = cand_dx.to(dtype) * q_pos, (cand_dx + 1).to(dtype) * q_pos
-        y0_c, y1_c = cand_dy.to(dtype) * q_pos, (cand_dy + 1).to(dtype) * q_pos
+        x0_c, x1_c = cand_dx.to(dtype) * pos_quantum, (cand_dx + 1).to(dtype) * pos_quantum
+        y0_c, y1_c = cand_dy.to(dtype) * pos_quantum, (cand_dy + 1).to(dtype) * pos_quantum
         min_r2 = torch.minimum(x0_c * x0_c, x1_c * x1_c) + torch.minimum(y0_c * y0_c, y1_c * y1_c)
         valid = min_r2 < (collision_radius**2 - tol)
         valid_dx, valid_dy = cand_dx[valid], cand_dy[valid]
 
-        # 2. Velocity and heading quanta
-        if q_vel > 0:
-            q_vown_1d = torch.arange(
-                round(v_own_range[0] / q_vel), round(v_own_range[1] / q_vel), device=device
+        # 2. Velocity and heading quantized indices
+        if vel_quantum > 0:
+            quantized_v_own_1d = torch.arange(
+                round(v_own_range[0] / vel_quantum), round(v_own_range[1] / vel_quantum), device=device
             )
-            q_vint_1d = torch.arange(
-                round(v_int_range[0] / q_vel), round(v_int_range[1] / q_vel), device=device
+            quantized_v_int_1d = torch.arange(
+                round(v_int_range[0] / vel_quantum), round(v_int_range[1] / vel_quantum), device=device
             )
         else:
             assert v_own_range[0] == v_own_range[1] and v_int_range[0] == v_int_range[1]
-            q_vown_1d = torch.tensor([round(v_own_range[0])], device=device)
-            q_vint_1d = torch.tensor([round(v_int_range[0])], device=device)
+            quantized_v_own_1d = torch.tensor([round(v_own_range[0])], device=device)
+            quantized_v_int_1d = torch.tensor([round(v_int_range[0])], device=device)
 
-        n_theta = round(360.0 / q_theta_deg)
-        q_theta_rad = 2.0 * math.pi / n_theta
-        q_theta_1d = torch.arange(n_theta, device=device)
+        n_theta = round(360.0 / theta_quantum_deg)
+        theta_quantum_rad = 2.0 * math.pi / n_theta
+        quantized_theta_1d = torch.arange(n_theta, device=device)
         pos_idx_1d = torch.arange(valid_dx.shape[0], device=device)
 
-        combos = torch.cartesian_prod(pos_idx_1d, q_vown_1d, q_vint_1d, q_theta_1d)
-        q_dx = valid_dx[combos[:, 0]]
-        q_dy = valid_dy[combos[:, 0]]
-        q_vown, q_vint, q_theta = combos[:, 1], combos[:, 2], combos[:, 3]
+        combos = torch.cartesian_prod(
+            pos_idx_1d, quantized_v_own_1d, quantized_v_int_1d, quantized_theta_1d
+        )
+        quantized_dx = valid_dx[combos[:, 0]]
+        quantized_dy = valid_dy[combos[:, 0]]
+        quantized_v_own, quantized_v_int, quantized_theta = combos[:, 1], combos[:, 2], combos[:, 3]
 
         # 3. Continuous bounds for 5D state [dx, dy, vx_own, vy_own, vx_int]
-        dx_lb = q_dx.to(dtype) * q_pos
-        dx_ub = dx_lb + q_pos
-        dy_lb = q_dy.to(dtype) * q_pos
-        dy_ub = dy_lb + q_pos
+        dx_lb = quantized_dx.to(dtype) * pos_quantum
+        dx_ub = dx_lb + pos_quantum
+        dy_lb = quantized_dy.to(dtype) * pos_quantum
+        dy_ub = dy_lb + pos_quantum
 
-        if q_vel > 0:
-            v_own_lb = q_vown.to(dtype) * q_vel
-            v_own_ub = v_own_lb + q_vel
-            v_int_lb = q_vint.to(dtype) * q_vel
-            v_int_ub = v_int_lb + q_vel
+        if vel_quantum > 0:
+            v_own_lb = quantized_v_own.to(dtype) * vel_quantum
+            v_own_ub = v_own_lb + vel_quantum
+            v_int_lb = quantized_v_int.to(dtype) * vel_quantum
+            v_int_ub = v_int_lb + vel_quantum
         else:
             v_own_lb = torch.full_like(dx_lb, v_own_range[0])
             v_own_ub = v_own_lb
             v_int_lb = torch.full_like(dx_lb, v_int_range[0])
             v_int_ub = v_int_lb
 
-        th0 = q_theta.to(dtype) * q_theta_rad
-        th1 = th0 + q_theta_rad
+        th0 = quantized_theta.to(dtype) * theta_quantum_rad
+        th1 = th0 + theta_quantum_rad
         c0, s0, c1, s1 = torch.cos(th0), torch.sin(th0), torch.cos(th1), torch.sin(th1)
 
         vx_c = torch.stack([v_own_lb * c0, v_own_lb * c1, v_own_ub * c0, v_own_ub * c1], dim=-1)
@@ -119,8 +121,8 @@ class UnsafePartition(TensorClass):
             eps=eps,
             A0=A0,
             b0=b0,
-            q_theta=q_theta.to(torch.int32),
-            q_vown=q_vown.to(torch.int32),
-            q_vint=q_vint.to(torch.int32),
+            quantized_theta=quantized_theta.to(torch.int32),
+            quantized_v_own=quantized_v_own.to(torch.int32),
+            quantized_v_int=quantized_v_int.to(torch.int32),
             batch_size=[x0.shape[0]],
         )

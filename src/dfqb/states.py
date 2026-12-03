@@ -7,4 +7,4 @@ class StateBatch(TensorClass):
 
     unsafe_partition: Tensor  # reference to the unsafe-box table
     advisory_seq: Tensor  # alpha 1, alpha 2, ..., alpha T, alpha prev
-    qbox: Tensor  # (qdx_lo, qdx_hi, qdy_lo, qdy_hi) for t = 1, ..., T
+    quantized_box: Tensor  # (quantized_dx_lo, quantized_dx_hi, quantized_dy_lo, quantized_dy_hi) for t = 1, ..., T
