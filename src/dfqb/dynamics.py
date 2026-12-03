@@ -152,3 +152,25 @@ def backstep_quantized_box(
     return torch.stack(
         [quantized_dx_lo, quantized_dx_hi, quantized_dy_lo, quantized_dy_hi], dim=-1
     )
+
+
+def quantized_box_rho_min(
+    quantized_box: Tensor,
+    pos_quantum: float,
+    dtype: torch.dtype = torch.float32,
+) -> Tensor:
+    """Compute exact minimum Euclidean distance rho_min from the origin to each quantized box.
+
+    Args:
+        quantized_box: (..., 4) tensor of (quantized_dx_lo, quantized_dx_hi,
+            quantized_dy_lo, quantized_dy_hi).
+        pos_quantum: Position quantization step (ft).
+        dtype: Floating-point dtype for output distances.
+
+    Returns:
+        rho_min: (...) tensor of minimum distances (ft).
+    """
+    box = quantized_box.to(dtype)
+    dx = torch.relu(box[..., 0]) + torch.relu(-box[..., 1])
+    dy = torch.relu(box[..., 2]) + torch.relu(-box[..., 3])
+    return torch.hypot(dx, dy) * pos_quantum

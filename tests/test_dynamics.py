@@ -3,7 +3,11 @@ import math
 import pytest
 import torch
 
-from dfqb.dynamics import backstep_quantized_box, cumulative_matrices
+from dfqb.dynamics import (
+    backstep_quantized_box,
+    cumulative_matrices,
+    quantized_box_rho_min,
+)
 from dfqb.partitions import UnsafePartition
 from dfqb.states import StateBatch
 
@@ -82,3 +86,19 @@ def test_backstep_quantized_box_soundness(depth: int) -> None:
     assert torch.all(s_next[:, 0] <= next_quantized_box[:, 1] * pos_quantum + 1e-9)
     assert torch.all(s_next[:, 1] >= next_quantized_box[:, 2] * pos_quantum - 1e-9)
     assert torch.all(s_next[:, 1] <= next_quantized_box[:, 3] * pos_quantum + 1e-9)
+
+
+def test_quantized_box_rho_min() -> None:
+    pos_quantum = 500.0
+    boxes = torch.tensor(
+        [
+            [3, 5, 4, 6],      # 1st quadrant -> (3, 4) -> 5 * 500
+            [-5, -3, -6, -4],  # 3rd quadrant -> (-3, -4) -> 5 * 500
+            [-2, 3, 4, 5],     # straddles x=0 -> (0, 4) -> 4 * 500
+            [-2, 3, -1, 2],    # contains origin -> 0
+        ],
+        dtype=torch.int32,
+    )
+    rho_min = quantized_box_rho_min(boxes, pos_quantum=pos_quantum, dtype=torch.float64)
+    expected = torch.tensor([2500.0, 2500.0, 2000.0, 0.0], dtype=torch.float64)
+    assert torch.allclose(rho_min, expected)
