@@ -71,7 +71,7 @@ def cumulative_matrices(
     return torch.stack(M_list, dim=1)
 
 
-def backstep_quantized_box(
+def     backstep_quantized_box(
     partitions: UnsafePartition,
     states: StateBatch,
     pos_quantum: float,
