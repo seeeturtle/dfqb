@@ -13,11 +13,11 @@ uv sync
 The 45 ACAS Xu ONNX models are loaded from `quantized_nn_backreach/resources/`.
 
 ## Reproduce Experiments
-- **Full Sec. 4.3 Proof (38,400 cases, $\dot{\tau} \in \{0, -1\}$):**
+- Full Sec. 4.3 Proof (38,400 cases, $\dot{\tau} \in \{0, -1\}$):
   ```bash
   uv run bench-sec43
   ```
-- **Deep-Horizon Dual Convergence Plot ($T=10$ vs. $T=50$):**
+- Deep-Horizon Dual Convergence Plot ($T=10$ vs. $T=50$):
   ```bash
   uv run plot-deep-horizon
   ```
